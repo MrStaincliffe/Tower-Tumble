@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Tower Tumble — 3 Levels, New Gold Thresholds</title>
+<style>
+  :root{
+    --ink:#0f2540; --accent:#ff7a59; --good:#25c281; --panel:#fff; --border:#d7e7f5; --shadow:0 10px 24px rgba(0,0,0,.12); --r:18px;
+    --badge:#eff6ff; --b1:#e8f0ff; --b2:#fff5d6; --b3:#e9ffe9; --b4:#f3e8ff; --b5:#ffe8ee; --txt:#24415f;
+  }
+  html,body{height:100%}
+  body{margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial; color:var(--ink); background:linear-gradient(#9be8ff,#e8f8ff 45%,#ffffff 100%)}
+  header{position:fixed; left:0; right:0; top:0; z-index:3}
+  .hud{display:flex; gap:10px; align-items:center; justify-content:space-between; max-width:1100px; margin:12px auto 0; padding:10px 12px; background:var(--panel); border:1px solid var(--border); border-radius:var(--r); box-shadow:var(--shadow)}
+  .hud .left,.hud .right{display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+  .title{font-weight:800; letter-spacing:.2px}
+  .btn{border:1px solid var(--border); background:#f8fcff; padding:10px 14px; border-radius:14px; cursor:pointer; font-weight:600; color:#123; user-select:none; -webkit-user-select:none}
+  .btn:active{transform:translateY(1px)}
+  .btn:disabled{opacity:.5; cursor:not-allowed}
+  .btn.accent{background:var(--accent); color:#fff; border-color:#ffb7a6}
+  .btn.toggle{padding:8px 12px; font-size:13px}
+  .badge{display:inline-flex; align-items:center; gap:6px; padding:6px 10px; border-radius:999px; border:1px solid var(--border); color:var(--txt); font-weight:600; font-size:13px; background:var(--badge)}
+  .b-level{background:var(--b1)} .b-goal{background:var(--b2)} .b-used{background:var(--b3)} .b-best{background:var(--b4)} .b-medals{background:var(--b5)}
+  .wrapper{position:absolute; inset:80px 0 0 0}
+  canvas{display:block; width:100%; height:100%; touch-action:none}
+  .overlay{position:absolute; inset:0; pointer-events:none}
+  .message{position:absolute; left:50%; top:48%; transform:translate(-50%,-50%); background:rgba(255,255,255,.98); border:1px solid var(--border); padding:18px 22px; border-radius:16px; text-align:center; font-weight:700; font-size:20px; box-shadow:var(--shadow);} 
+  .message .row{margin-top:12px; display:flex; gap:10px; justify-content:center}
+  .message .row .btn{pointer-events:auto}
+  .medal{font-size:22px; margin-top:6px}
+  @media (max-width:700px){ .btn{padding:9px 12px} .badge{font-size:12px; padding:5px 9px} }
+</style>
+</head>
+<body>
+<header>
+  <div class="hud">
+    <div class="left">
+      <span class="title">Tower Tumble</span>
+      <span class="badge b-level" id="levelLabel">📶 Level 1/3</span>
+      <span class="badge b-goal" id="goalLabel">⭐ Goal: touch the star</span>
+      <span class="badge b-used" id="usedLabel">Used: 0</span>
+      <span class="badge b-best" id="bestLabel">Best: –</span>
+      <span class="badge b-medals" id="medalRules">Medals: 🥇≤3  🥈≤6</span>
+    </div>
+    <div class="right">
+      <button class="btn" id="undoBtn" title="Undo (U / ⌘Z)">Undo</button>
+      <button class="btn accent" id="resetBtn" title="Reset (R)">Reset</button>
+      <button class="btn toggle" id="muteBtn" title="Mute / Unmute">🔊 Sound</button>
+    </div>
+  </div>
+</header>
+<div class="wrapper">
+  <canvas id="game"></canvas>
+  <div class="overlay">
+    <div id="winOverlay" class="message" style="display:none">
+      <div id="winText">⭐ Nice! You reached the star!</div>
+      <div id="scoreLine" class="label" style="margin-top:8px"></div>
+      <div id="medalLine" class="medal">🥇 Gold</div>
+      <div id="rulesLine" class="label" style="margin-top:6px; font-size:13px; color:#456">Medals: 🥇≤3  🥈≤6</div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn accent" id="nextOverlayBtn">Next level ▶</button>
+        <button class="btn" id="retryOverlayBtn">Retry ↻</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  function resize(){
+    const dpr = Math.min(2, window.devicePixelRatio||1);
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = Math.floor(rect.width*dpr);
+    canvas.height = Math.floor(rect.height*dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  window.addEventListener('resize', resize);
+
+  // --- Audio (simple WebAudio beeps, louder) ---
+  let audioCtx=null, muted = JSON.parse(localStorage.getItem('tt_mute')||'false');
+  function ensureAudio(){ if(!audioCtx){ const AC = window.AudioContext||window.webkitAudioContext; if(AC){ audioCtx = new AC(); } } if(audioCtx && audioCtx.state==='suspended'){ audioCtx.resume(); } }
+  function beep(freq=440,dur=0.09,type='sine',gain=0.08){ if(muted||!audioCtx) return; const o=audioCtx.createOscillator(), g=audioCtx.createGain(); o.type=type; o.frequency.value=freq; g.gain.value=Math.max(0.0005, gain); o.connect(g); g.connect(audioCtx.destination); const now=audioCtx.currentTime; o.start(now); g.gain.exponentialRampToValueAtTime(0.0001, now+dur); o.stop(now+dur); }
+  const sfx = {
+    snap:()=>beep(760,0.07,'triangle',0.12),
+    crack:()=>{beep(160,0.08,'square',0.14); setTimeout(()=>beep(120,0.12,'sawtooth',0.12),40);},
+    win:()=>{ beep(660,0.12,'triangle',0.10); setTimeout(()=>beep(880,0.12,'triangle',0.10),120); setTimeout(()=>beep(990,0.14,'triangle',0.10),240);}
+  };
+
+  // --- Physics (Verlet) ---
+  class Node{ constructor(x,y,opts={}){ this.x=x; this.y=y; this.px=x; this.py=y; this.r=opts.r||9; this.pinned=!!opts.pinned; this.color=opts.color||'#3aaed0'; this.id=Node._id++; } } Node._id=0;
+  class Stick{ constructor(a,b,opts={}){ this.a=a; this.b=b; this.len=opts.len||dist(a,b); this.k=opts.k||1; this.id=Stick._id++; this.dead=false; } } Stick._id=0;
+
+  const G = 0.5, SUBSTEPS=2, ITER=8, FRICTION=0.995;
+  const CONNECT_RADIUS = 120;        // beams auto‑connect within this
+  const PLACE_RADIUS   = 140;        // must place within this of an existing/pinned node
+  const DELETE_RADIUS  = 18;         // delete radius (also for long-press)
+  const HOLD_MS        = 150;        // win hold
+  const BUILD_GRACE_MS = 350;        // ignore win right after placing
+  const MAX_NEIGHBOURS = 3;          // connection limit
+  const BREAK_STRETCH  = 0.35;       // break if d > len*(1+BREAK_STRETCH)
+
+  function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+
+  let nodes=[], sticks=[], actions=[], level=0, t=0, won=false, locked=false, touching=false;
+  let ground={x:0,y:0,w:0,h:60};
+  let targets=[{x:0,y:0,r:26}];
+  let pinnedCount=0; let lastBuildAt = -1e9;
+
+  // --- 3 Levels: L1 has base pins; L2–L3 DIY (no starter pins). Updated medal goals. ---
+  const LEVELS=[
+    { name:'1 • Low',   medals:{gold:3,  silver:6},  stars:(W,H)=>[{x:W*0.5,y:Math.max(120,H-220),r:26}],  pins:(W,H)=>{const c=W*0.5; return [c-60,c,c+60];} },
+    { name:'2 • Mid',   medals:{gold:9,  silver:12}, stars:(W,H)=>[{x:W*0.5,y:Math.max(120,H-360),r:26}],  pins:(W,H)=>[] },
+    { name:'3 • High',  medals:{gold:11, silver:15}, stars:(W,H)=>[{x:W*0.5,y:Math.max(120,H-560),r:28}],  pins:(W,H)=>[] },
+  ];
+
+  // UI hooks
+  const winOverlay = document.getElementById('winOverlay');
+  const nextOverlayBtn = document.getElementById('nextOverlayBtn');
+  const retryOverlayBtn = document.getElementById('retryOverlayBtn');
+  const undoBtn = document.getElementById('undoBtn');
+  const resetBtn = document.getElementById('resetBtn');
+  const levelLabel = document.getElementById('levelLabel');
+  const goalLabel = document.getElementById('goalLabel');
+  const usedLabel = document.getElementById('usedLabel');
+  const bestLabel = document.getElementById('bestLabel');
+  const medalRules = document.getElementById('medalRules');
+  const scoreLine = document.getElementById('scoreLine');
+  const medalLine = document.getElementById('medalLine');
+  const rulesLine = document.getElementById('rulesLine');
+  const muteBtn = document.getElementById('muteBtn');
+
+  function updateMuteLabel(){ muteBtn.textContent = muted? '🔇 Muted' : '🔊 Sound'; }
+  updateMuteLabel();
+
+  undoBtn.addEventListener('click', ()=>{ if(!locked) undo(); });
+  resetBtn.addEventListener('click', ()=>{ loadLevel(level); });
+  nextOverlayBtn.addEventListener('click', ()=>{ if(level<LEVELS.length-1){ level++; loadLevel(level); winOverlay.style.display='none'; } else { winOverlay.querySelector('#winText').textContent = '🎉 All levels complete!'; } });
+  retryOverlayBtn.addEventListener('click', ()=>{ winOverlay.style.display='none'; loadLevel(level); });
+  window.addEventListener('keydown',e=>{ if((e.key==='z'||e.key==='Z')&&(e.metaKey||e.ctrlKey)){ if(!locked) undo(); } if(e.key==='u'||e.key==='U'){ if(!locked) undo(); } if(e.key==='r'||e.key==='R'){ loadLevel(level);} if(e.key==='n'||e.key==='N'){ nextOverlayBtn.click(); } });
+  muteBtn.addEventListener('click',()=>{ muted=!muted; localStorage.setItem('tt_mute', JSON.stringify(muted)); updateMuteLabel(); });
+
+  // Pointer / Mobile helpers
+  const pointer={x:0,y:0}; let activePointers=new Set(); let pressTimer=null; let deleteFired=false; let pressStart=0; let pressPos={x:0,y:0};
+  canvas.addEventListener('pointermove',e=>{ const r=canvas.getBoundingClientRect(); pointer.x=e.clientX-r.left; pointer.y=e.clientY-r.top; });
+  canvas.addEventListener('pointerdown',e=>{
+    ensureAudio();
+    if(!e.isPrimary) return; activePointers.add(e.pointerId);
+    const r=canvas.getBoundingClientRect(); const x=e.clientX-r.left, y=e.clientY-r.top; pressStart=performance.now(); pressPos={x,y}; deleteFired=false;
+    if(activePointers.size>1){ return; }
+    if(e.pointerType==='touch'){
+      pressTimer = setTimeout(()=>{ const {node,d}=nearestNode(x,y,n=>!n.pinned); if(node && d<=DELETE_RADIUS*1.6){ sticks = sticks.filter(s=> s.a!==node && s.b!==node); nodes = nodes.filter(n=>n!==node); updateHUD(); deleteFired=true; sfx.crack(); } }, 520);
+    }
+    if(e.button===2){ e.preventDefault(); const {node,d}=nearestNode(x,y,n=>!n.pinned); if(node && d<=DELETE_RADIUS){ sticks = sticks.filter(s=> s.a!==node && s.b!==node); nodes = nodes.filter(n=>n!==node); updateHUD(); sfx.crack(); } return; }
+  }, {passive:false});
+  canvas.addEventListener('pointerup',e=>{
+    if(!e.isPrimary) return; const wasTouch = (e.pointerType==='touch'); activePointers.delete(e.pointerId);
+    clearTimeout(pressTimer); pressTimer=null;
+    if(locked) return;
+    const r=canvas.getBoundingClientRect(); const x=e.clientX-r.left, y=e.clientY-r.top;
+    const held = performance.now()-pressStart; const moved = Math.hypot(x-pressPos.x,y-pressPos.y)>12;
+    if(wasTouch && (held>500 || deleteFired || moved)) return;
+    placeAt(x,y);
+  }, {passive:false});
+  canvas.addEventListener('contextmenu',e=>e.preventDefault());
+
+  function placeAt(x,y){ if(!canPlace(x,y)) return; const node = new Node(x,y); nodes.push(node);
+    const candidates = nodes.filter(n=>n!==node).map(n=>({n, d:dist(n,node)})).filter(o=>o.d<=CONNECT_RADIUS).sort((a,b)=>a.d-b.d).slice(0,MAX_NEIGHBOURS);
+    const made=[]; for(const {n} of candidates){ if(!sticks.find(s=> (s.a===n&&s.b===node)||(s.a===node&&s.b===n))){ const st = new Stick(node,n,{k:1}); sticks.push(st); made.push(st); }}
+    lastBuildAt = performance.now(); actions.push({type:'add', node, sticks:made}); updateHUD(); if(made.length) sfx.snap(); }
+
+  // helpers
+  function nearestNode(x,y, filterFn=()=>true){ let best=null,bd=1e9; for(const n of nodes){ if(!filterFn(n)) continue; const d=Math.hypot(x-n.x,y-n.y); if(d<bd){bd=d; best=n;} } return {node:best, d:bd}; }
+  function canPlace(x,y){
+    // If a level has no starter pins, the very first node must be placed on the ground.
+    if(pinnedCount===0 && nodes.length===0){
+      const onGround = (y>=ground.y-10 && y<=ground.y+10) && (x>ground.x && x<ground.x+ground.w);
+      return onGround;
+    }
+    if(nodes.length<=pinnedCount){ const {d}=nearestNode(x,y,n=>n.pinned); return d<=PLACE_RADIUS; }
+    const {d}=nearestNode(x,y,()=>true); return d<=PLACE_RADIUS; }
+  function usedParts(){ return nodes.length - pinnedCount; }
+  function bestKey(i){ return 'tt_best_used_v2_'+i; }
+  function getBest(i){ const v = localStorage.getItem(bestKey(i)); return v? parseInt(v,10): null; }
+  function setBest(i,val){ localStorage.setItem(bestKey(i), String(val)); }
+  function medalFor(used,medals){ if(used<=medals.gold) return '🥇 Gold'; if(used<=medals.silver) return '🥈 Silver'; return '🥉 Bronze'; }
+
+  // geometry
+  function distPointSeg(px,py, x1,y1,x2,y2){ const vx=x2-x1, vy=y2-y1; const wx=px-x1, wy=py-y1; const c1=vx*wx+vy*wy; if(c1<=0) return Math.hypot(px-x1,py-y1); const c2=vx*vx+vy*vy; if(c2<=c1) return Math.hypot(px-x2,py-y2); const b=c1/c2; const bx=x1+b*vx, by=y1+b*vy; return Math.hypot(px-bx,py-by); }
+
+  // undo
+  function undo(){ const a=actions.pop(); if(!a) return; if(a.type==='add'){ sticks = sticks.filter(s=>!a.sticks.includes(s)); nodes = nodes.filter(n=>n!==a.node); updateHUD(); }}
+
+  // level loader
+  function loadLevel(i){
+    const W = canvas.clientWidth, H = canvas.clientHeight; Node._id=0; Stick._id=0; t=0; won=false; locked=false; touching=false; actions=[]; winOverlay.style.display='none'; lastBuildAt=-1e9;
+    undoBtn.disabled=false;
+    nodes=[]; sticks=[]; 
+    ground = {x:0, y:H-60, w:W, h:60};
+    const L = LEVELS[i];
+    const xs = L.pins(W,H); for(const x of xs){ nodes.push(new Node(x, ground.y, {pinned:true, color:'#287ab8'})); }
+    pinnedCount = xs.length;
+    targets = L.stars(W,H);
+    levelLabel.textContent = `📶 Level ${level+1}/${LEVELS.length}`;
+    goalLabel.textContent = '⭐ Goal: touch the star';
+    updateHUD();
+  }
+
+  function updateHUD(){
+    usedLabel.textContent = `Used: ${usedParts()}`; const best = getBest(level); bestLabel.textContent = `Best: ${best==null?'–':best}`; const m = LEVELS[level].medals; medalRules.textContent = `Medals: 🥇≤${m.gold}  🥈≤${m.silver}`;
+    rulesLine.textContent = `Medals: 🥇≤${m.gold}  🥈≤${m.silver}`;
+  }
+
+  // physics step (always on)
+  function step(dt){
+    for(const p of nodes){ if(p.pinned) continue; const vx=(p.x-p.px)*FRICTION; const vy=(p.y-p.py)*FRICTION; p.px=p.x; p.py=p.y; p.x += vx; p.y += vy + G; }
+    for(let k=0;k<ITER;k++){
+      let toBreak=null;
+      for(const s of sticks){ if(s.dead) continue; const dx=s.b.x-s.a.x, dy=s.b.y-s.a.y, d=Math.hypot(dx,dy)||0.0001; const diff=(d-s.len)/d; const w=0.5*s.k;
+        if(!s.a.pinned){ s.a.x += dx*diff*w; s.a.y += dy*diff*w; } if(!s.b.pinned){ s.b.x -= dx*diff*w; s.b.y -= dy*diff*w; }
+        if(d > s.len*(1+BREAK_STRETCH)){ toBreak = s; }
+      }
+      if(toBreak){ toBreak.dead=true; sticks = sticks.filter(x=>x!==toBreak); sfx.crack(); }
+      for(const p of nodes){ if(p.pinned) continue; if(p.x>ground.x && p.x<ground.x+ground.w && p.y>ground.y){ p.y = ground.y; } }
+    }
+  }
+
+  // touching / win detection (nodes OR sticks), with grace + hold
+  let touchTime=0; 
+  function computeTouching(){
+    for(const tgt of targets){
+      for(const n of nodes){ if(Math.hypot(n.x-tgt.x,n.y-tgt.y) < tgt.r) return true; }
+      for(const s of sticks){ if(distPointSeg(tgt.x,tgt.y, s.a.x,s.a.y, s.b.x,s.b.y) < tgt.r) return true; }
+    }
+    return false;
+  }
+
+  // drawing
+  function draw(){
+    const W=canvas.clientWidth, H=canvas.clientHeight;
+    const grad=ctx.createLinearGradient(0,0,0,H); grad.addColorStop(0,'#9be8ff'); grad.addColorStop(1,'#e8f8ff'); ctx.fillStyle=grad; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle='#7b5a3b'; roundRect(ctx,ground.x,ground.y,ground.w,ground.h,14,true,false);
+
+    // preview dashed beams
+    if(!locked){ const ok = canPlace(pointer.x, pointer.y); if(ok){ const pseudo = {x:pointer.x, y:pointer.y}; const candidates = nodes.map(n=>({n, d:dist(n,pseudo)})).filter(o=>o.d<=CONNECT_RADIUS).sort((a,b)=>a.d-b.d).slice(0,MAX_NEIGHBOURS); ctx.save(); ctx.globalAlpha = 0.25; ctx.setLineDash([6,6]); ctx.lineWidth=4; ctx.strokeStyle='#2f86ff'; for(const {n} of candidates){ ctx.beginPath(); ctx.moveTo(pseudo.x,pseudo.y); ctx.lineTo(n.x,n.y); ctx.stroke(); } ctx.restore(); } }
+
+    // sticks (simple thickness, hue by stretch)
+    ctx.lineCap='round';
+    for(const s of sticks){ const d=dist(s.a,s.b); const stretch=Math.max(0,(d-s.len)/s.len); const hue=200-120*Math.min(1,stretch); ctx.lineWidth=6; ctx.strokeStyle=`hsl(${hue},70%,${50+Math.min(1,stretch)*15}%)`; ctx.beginPath(); ctx.moveTo(s.a.x,s.a.y); ctx.lineTo(s.b.x,s.b.y); ctx.stroke(); }
+
+    // nodes
+    for(const p of nodes){ ctx.fillStyle=p.pinned?'#287ab8':'#3aaed0'; ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill(); ctx.strokeStyle=p.pinned?'#0d3b64':'#1a6a81'; ctx.lineWidth=2; ctx.stroke(); }
+
+    // ghost node cursor
+    if(!locked){ const ok = canPlace(pointer.x, pointer.y); ctx.save(); ctx.globalAlpha = 0.35; ctx.beginPath(); ctx.arc(pointer.x, pointer.y, 10, 0, Math.PI*2); ctx.fillStyle = ok ? '#25c281' : '#ff4040'; ctx.fill(); ctx.globalAlpha=1; ctx.lineWidth=1.5; ctx.strokeStyle = ok ? 'rgba(37,194,129,0.9)' : 'rgba(255,64,64,0.9)'; ctx.stroke(); ctx.restore(); }
+
+    // star(s)
+    for(const tgt of targets){ const baseGlow = Math.max(0,Math.sin(t*0.006))*0.5+0.5; const glow = touching ? 1.2 : baseGlow; const r = touching ? tgt.r*1.08 : tgt.r; ctx.save(); ctx.translate(tgt.x,tgt.y); ctx.shadowColor='rgba(243,156,18,.9)'; ctx.shadowBlur=20+30*glow; drawStar(ctx,0,0,5,r,r*0.5,`hsl(${40+glow*10},90%,55%)`); ctx.restore(); }
+
+    // hold progress ring on first star
+    if(touching){ const ratio = Math.min(1, touchTime / HOLD_MS); const tgt = targets[0]; ctx.save(); ctx.beginPath(); ctx.strokeStyle='rgba(255,255,255,.85)'; ctx.lineWidth=4; ctx.arc(tgt.x, tgt.y, tgt.r+10, -Math.PI/2, -Math.PI/2 + ratio*2*Math.PI); ctx.stroke(); ctx.restore(); }
+  }
+
+  function roundRect(ctx,x,y,w,h,r,fill,stroke){ if(w<2*r) r=w/2; if(h<2*r) r=h/2; ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); if(fill) ctx.fill(); if(stroke) ctx.stroke(); }
+  function drawStar(ctx,x,y,spikes,outer,inner,fill){ let rot=Math.PI/2*3, step=Math.PI/spikes; ctx.beginPath(); ctx.moveTo(x,y-outer); for(let i=0;i<spikes;i++){ let x1=x+Math.cos(rot)*outer, y1=y+Math.sin(rot)*outer; ctx.lineTo(x1,y1); rot+=step; x1=x+Math.cos(rot)*inner; y1=y+Math.sin(rot)*inner; ctx.lineTo(x1,y1); rot+=step; } ctx.lineTo(x,y-outer); ctx.closePath(); ctx.fillStyle=fill; ctx.fill(); ctx.strokeStyle='rgba(0,0,0,.08)'; ctx.stroke(); }
+
+  // main loop (always simulating)
+  let last=0; function loop(ts){ if(!last) last=ts; const dt=ts-last; last=ts; t+=dt; for(let s=0;s<SUBSTEPS;s++){ step(dt/SUBSTEPS); }
+    const now = performance.now();
+    if(!won){ touching = computeTouching(); const inGrace = (now - lastBuildAt) < BUILD_GRACE_MS; if(touching && !inGrace){ touchTime += dt; if(touchTime>HOLD_MS){
+          won=true; locked=true; undoBtn.disabled=true; const used = usedParts(); const m = LEVELS[level].medals; const bestPrev = getBest(level); if(bestPrev==null || used<bestPrev) setBest(level, used);
+          scoreLine.textContent = `Used: ${used} • Best: ${getBest(level)}`;
+          const medalTxt = medalFor(used,m); medalLine.textContent = medalTxt;
+          rulesLine.textContent = `Medals: 🥇≤${m.gold}  🥈≤${m.silver}`;
+          winOverlay.style.display='block'; sfx.win();
+        } } else { touchTime = 0; }
+    }
+    updateHUD(); draw(); requestAnimationFrame(loop);
+  }
+
+  // init
+  resize(); loadLevel(level); requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
